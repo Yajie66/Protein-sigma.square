@@ -1,0 +1,393 @@
+---
+title: "4-Dec-run-protein-sig.sq"
+output: html_document
+date: "2025-12-04"
+---
+
+
+
+
+
+
+```{r}
+
+lower.exp.data<- read.csv(file="~/Desktop/2.Dec/my.multi.synthetic.protein.list300.csv")
+true.para<- read.csv(file="~/Desktop/2.Dec/my.multi.synthetic.true.paramete.300.csv")
+
+start.theta= c(true.para$theta1.true,true.para$theta2.o.scaled,true.para$theta3.true)  
+
+```
+
+```{r}
+ 
+y.vec<- x2.mean.fn(theta= start.theta, time=lower.exp.data[,1])
+plot(x=lower.exp.data[,1], y=y.vec, type="l", ylab="Protein.molecules", xlab='times', ylim=c(0, max(lower.exp.data)+20), xlim=c(0,40), main=sprintf("Synthetic datasets of protein" ) )
+for(i in 2:ncol(lower.exp.data)){
+lines(x= lower.exp.data[,1], y=lower.exp.data[,i], col="lightgrey" )
+}
+```
+
+
+```{r}
+
+#this is the partially measurements
+partial.protein.data<- cbind.data.frame("jump.times"=lower.exp.data[,1], "SpeciesmRNA"=NA, "SpeciesProtein"= lower.exp.data[,2],"jump.type"="Partial.obse.times")
+
+#MCMC start parameters
+start.offset<- true.para$offset.true
+#start.t0<-  partial.protein.data$jump.times[which.min(partial.protein.data$SpeciesProtein<10)]-0.05
+start.t0<- true.para$t0.true
+start.m0<- true.para$m0.true
+start.Sig<- true.para$sigma.square.true
+initial.data.Sig<- 1e-8 #this is to construct the initial data
+start.scale<-1
+
+start.theta= c(true.para$theta1.true,true.para$theta2.o.scaled,true.para$theta3.true)  
+
+library("dplyr")
+initial.setup.protein.data.T <- initial.protein.states.noise.meas.fn(
+  partial.obse.data =partial.protein.data, #input single obse
+                                    offset_val = start.offset,
+  t0_val=start.t0, 
+                                    sig_cur= start.Sig, #here control the distance Y-X
+                                    scale_val=start.scale)
+dim(initial.setup.protein.data.T$all.combined_ordered)
+
+#this is the initial model data
+
+initial.protein.data<- initial.setup.protein.data.T$all.combined_ordered
+```
+
+
+
+```{r}
+plot(x=partial.protein.data$jump.times, y=partial.protein.data$SpeciesProtein, type="p", main="Initial protein model data vs measurements", cex=0.5)
+lines(x=(initial.protein.data %>% filter(jump.type== "Partial.obse.times") %>% pull(jump.times)), y=(initial.protein.data %>% filter(jump.type== "Partial.obse.times") %>% pull(SpeciesProtein) +7 ), col="blue")
+abline(v=partial.protein.data$jump.times, col="lightgrey" )
+lines(x=initial.protein.data$jump.times, y=initial.protein.data$SpeciesProtein+7, col="red")
+
+#Model difference with the measurements
+plot(start.offset+initial.protein.data[which(initial.protein.data$jump.type %in% c("Partial.obse.times","onset")),]$SpeciesProtein-partial.protein.data[which(partial.protein.data$jump.type == "Partial.obse.times"),]$SpeciesProtein, type="l", main = "Difference between the observed measurements and the final model output", , ylab="Protein difference")
+
+
+```
+
+
+
+#Let us check one iteration
+```{r}
+
+weight.prob=rep(1/3,l=3)
+#only allow to add & delete proposal during each interval 
+#Pair weight
+#weight.prob<- c(1/2, 1/2, 0) #c(add, delete shift) 
+#Single weight
+conse.weight.prob<- c(1/2, 1/2) #additional add or delete
+
+```
+
+```{r}
+
+alp1 <- 2
+bet1 <- 2/true.para$theta1.true
+
+
+alp2   <- 2
+bet2   <- 2/true.para$theta2.o.scaled
+
+
+alp3<- 2
+bet3<- 2/true.para$theta3.true
+
+
+
+theta1.RW.sig<- 0.005
+
+gibbs.update.index= TRUE
+theta1.RW.update.index= TRUE
+
+consecutive.index= TRUE
+fixed.update.index= TRUE
+
+sig.sq.update.index= TRUE
+#start.Sig<- 1e-8
+```
+
+
+
+#prior of sigma.square
+#sigma
+```{r}
+sigma.square.true<- true.para$sigma.square.true
+#given Sigma mean and variance
+Sig.sigma.squ <-sigma.square.true*10
+Sig.mu<- sigma.square.true*1
+
+#Set up the model parameters(a, d) here
+Sig.bet= 2*(Sig.mu^2/Sig.sigma.squ)  +4
+Sig.alp= Sig.mu*(2*Sig.mu^2/Sig.sigma.squ +2  )
+
+Sig.alp/(Sig.bet-2) #theo.mean
+Sig.alp^2/((Sig.bet-2)^2*(Sig.bet/2-2)) #theo.variance
+
+#inout mean, output parameter a and d here
+inver.gamma.mean.var.para<- function( m, v){
+  a<- m*(2*(m^2/v)+2)
+  b<- 2*m^2/v +4
+  list(a=a,b=b)
+}
+
+inver.gamma.mean.var.para(m= Sig.mu, v=Sig.sigma.squ)
+ 
+Sig.alp
+Sig.bet
+
+mean(1/rgamma(n=10^4,shape = Sig.bet/2, rate= Sig.alp/2))
+var(1/rgamma(n=10^4,shape = Sig.bet/2, rate= Sig.alp/2))
+
+
+```
+
+
+
+```{r}
+
+modal.all.protein.data.current<- initial.protein.data
+#partial.data.out<- partial.protein.data
+theta.can<- start.theta
+sig.sq.can<- start.Sig
+
+para.iter<- 1000
+ 
+theta.out<- matrix(NA, nrow= para.iter+1, ncol=3)
+theta.out[1,]<- start.theta
+
+sig.sq.vec<- rep(NA, l=para.iter+1)
+sig.sq.vec[1]<- sig.sq.can
+
+acceptance.protein.single.vec<- rep(NA, l=para.iter)
+acceptance.protein.pair.vec<-  rep(NA, l=para.iter)
+
+for(j in 1:para.iter){
+  
+  
+  #first with the fixed yi update
+  if(fixed.update.index == TRUE){
+  protein.step1.out<- protein.ith.interval.fix.pair.update.fn(theta= theta.can,
+                                          all.data.T = modal.all.protein.data.current,
+                                          yi.meas.vec= partial.protein.data$jump.times, #fixed
+                                          weight.prob = weight.prob 
+                                          )
+   
+#update current states
+#############################
+modal.all.protein.data.current<-  protein.step1.out$cur.all.data.T
+
+  acceptance.protein.pair<- protein.step1.out$acceptance1
+  acceptance.protein.pair.vec[j]<-acceptance.protein.pair
+  cat(blue("PAIR:acceptance rate is ",  acceptance.protein.pair, "\n"))
+  }
+  
+  #let us start step 2: consecutive update  
+########################################################################################   
+   if(consecutive.index== TRUE){
+  protein.step2.out<-  protein.consecutive.propose.fn( 
+                                all.data.T = modal.all.protein.data.current, #after step1
+                                          sig_cur = sig.sq.can, #updated
+                                offset_cur = start.offset,    
+                                partial.meas.protein.data = partial.protein.data, #fixed
+                                          conse.weight.prob = conse.weight.prob,
+                               theta = theta.can)
+   
+ 
+  acceptance.protein.single<- protein.step2.out$acceptance.protein.single
+  acceptance.protein.single.vec[j]<- acceptance.protein.single
+    
+  cat(blue("SINGLE:acceptance rate is ", acceptance.protein.single, "\n"))
+########################################
+  #update current state
+  modal.all.protein.data.current<-  protein.step2.out$cur.all.data.T
+   }
+  
+  if(theta1.RW.update.index==TRUE){
+      mrna.updated.list <-  theta1.RW.deterministic.updated.fn(
+        all.data.T = modal.all.protein.data.current,  #updated
+        alp1=alp1,bet1=bet1, theta1.sig=theta1.RW.sig, 
+        theta.cur=theta.can #updated
+      )
+      theta.can<- mrna.updated.list$theta.cur
+  } 
+  
+   if(gibbs.update.index== TRUE){
+    #this is Gibbs sampler 
+    theta23.list <- full.cond.N.mrna.theta23.gamma.m0.deterministic.fn(
+      all.data.T =  modal.all.protein.data.current,  #updated
+      alp2=alp2, bet2 = bet2,alp3=alp3, bet3=bet3, 
+      theta1.cur = theta.can[1] #updated
+    )
+    
+    theta.can[2]<- theta23.list$theta2.out
+    theta.can[3]<- theta23.list$theta3.out
+   }
+  
+  
+  theta.out[j+1,]<- theta.can
+  
+   cat(blue("theta current is ", toString(theta.can), "\n"))
+   
+   #sigma.square.update 
+   
+  if(  sig.sq.update.index== TRUE){
+    sig.sq.can<- Sig.noise.fn(partial.protein.meas.data =partial.protein.data, 
+                              all.data.T = modal.all.protein.data.current,
+                              offset_cur = start.offset,
+                              Sig_alp = Sig.alp,
+                              Sig_bet = Sig.bet)
+    
+    sig.sq.vec[j+1]<- sig.sq.can
+    cat(blue("sigma.square current is ", toString(sig.sq.can), "\n"))
+   
+  }
+   
+   cat(cyan("Iteration", j, "\n"))
+}
+  
+```
+
+
+```{r}
+pdf("fix-yi-small-sig.pdf")
+#Model difference with the measurements
+plot(start.offset+modal.all.protein.data.current[which(modal.all.protein.data.current$jump.type %in% c("Partial.obse.times","onset") ),]$SpeciesProtein-partial.protein.data[which(partial.protein.data$jump.type == "Partial.obse.times"),]$SpeciesProtein, type="l", main = "Difference between the observed measurements and the final model output", , ylab="Protein difference")
+
+#ts.plot(density.vec, main="Total (log)density trace plot")
+ts.plot(theta.out[,1], main="Theta1")
+abline(h= true.para$theta1.true,col="red")
+ts.plot(theta.out[,2],main="Theta2")
+abline(h= true.para$theta2.o.scaled,col="red")
+ts.plot(theta.out[,3], main="Theta3")
+abline(h= true.para$theta3.true,col="red")
+
+ts.plot(acceptance.protein.single.vec, main="Acceptance of consecutive update")
+ts.plot(acceptance.protein.pair.vec, main="Acceptance of fixed meas points update")
+
+```
+
+
+
+#compare the sample with the true parameters
+```{r}
+x2.mean.fn<- function(theta, time){
+(theta[2]/(theta[3]-theta[1]))*(exp(-theta[1]*time)-exp(-theta[3]*time))   
+}
+
+
+```
+
+
+```{r}
+data.iter=10
+sam.theta.mean<-  colMeans(theta.out[-c(1:300),])
+
+partial.protein.data.out<- synthetic.crn.fn.no.error(m0.true=true.para$m0.true, 
+                                            theta1.true=sam.theta.mean[1], 
+                                            theta2.o.scaled = sam.theta.mean[2] ,
+                                            theta3.true=sam.theta.mean[3], 
+                                            t0.true= true.para$t0.true,
+                                            offset.true= true.para$offset.true,
+                                            scale.true=true.para$scale.true,
+                                            iter=data.iter)
+
+x.vec<- seq(0,30, l=100)
+y.vec<- x2.mean.fn(theta= sam.theta.mean, time=x.vec)
+plot(x=x.vec, y=y.vec, type="l", ylab="Protein.molecules", xlab='times', ylim=c(0, max(partial.protein.data.out,partial.protein.data$SpeciesProtein)+20), xlim=c(0,40), main=sprintf("Synthetic datasets of protein" ) )
+lines(x= x.vec, y=x2.mean.fn(theta=start.theta, time=x.vec), col="green" )
+
+for(j in 2:data.iter){
+  lines(x=partial.protein.data.out[,1], y=partial.protein.data.out[,j], col="grey" )
+}
+lines(x=partial.protein.data$jump.times, y=partial.protein.data$SpeciesProtein, col="red")
+lines(x=initial.protein.data$jump.times, y=initial.protein.data$SpeciesProtein, col="blue")
+lines(x= modal.all.protein.data.current$jump.times, y= modal.all.protein.data.current$SpeciesProtein, col="orange")
+# LEGEND: red = true, black = sampled
+legend("topright",
+       legend = c(
+         bquote(theta[1] == .(true.para$theta1.true) ~ "(true)"),
+         bquote(theta[2] == .(true.para$theta2.o.scaled) ~ "(true)"),
+         bquote(theta[3] == .(true.para$theta3.true) ~ "(true)"),
+         
+         bquote(theta[1] == .(round(sam.theta.mean[1],2)) ~ "(sam)"),
+         bquote(theta[2] == .(round(sam.theta.mean[2],2)) ~ "(sam)"),
+         bquote(theta[3] == .(round(sam.theta.mean[3],2)) ~ "(sam)"),
+         "last.protein.model.data","(X2.bar)true.para","(X2.bar).sam.para"
+       ),
+       col = c("red", "red", "red",
+               "lightgrey", "lightgrey", "lightgrey","blue","black","green"),
+       lty = 1,
+       bty = "n")
+```
+
+#save the result
+
+```{r}
+pdf("small-theta3-fix-yi-small-sig-1e-8.pdf", width = 10, height = 6)
+
+#Model difference with the measurements
+plot(start.offset+modal.all.protein.data.current[which(modal.all.protein.data.current$jump.type %in% c("Partial.obse.times","onset") ),]$SpeciesProtein-partial.protein.data[which(partial.protein.data$jump.type == "Partial.obse.times"),]$SpeciesProtein, type="l", main = "Difference between the observed measurements and the final model output", , ylab="Protein difference")
+
+#ts.plot(density.vec, main="Total (log)density trace plot")
+ts.plot(theta.out[,1], main="Theta1")
+abline(h= true.para$theta1.true,col="red")
+ts.plot(theta.out[,2],main="Theta2")
+abline(h= true.para$theta2.o.scaled,col="red")
+ts.plot(theta.out[,3], main="Theta3")
+abline(h= true.para$theta3.true,col="red")
+
+
+#ts.plot(acceptance.protein.single.vec, main="Acceptance of consecutive update")
+ts.plot(acceptance.protein.pair.vec, main="Acceptance of fixed meas points update")
+
+data.iter=10
+sam.theta.mean<-  colMeans(theta.out[-c(1:300),])
+
+partial.protein.data.out<- synthetic.crn.fn.no.error(m0.true=true.para$m0.true, 
+                                            theta1.true=sam.theta.mean[1], 
+                                            theta2.o.scaled = sam.theta.mean[2] ,
+                                            theta3.true=sam.theta.mean[3], 
+                                            t0.true= true.para$t0.true,
+                                            offset.true= true.para$offset.true,
+                                            scale.true=true.para$scale.true,
+                                            iter=data.iter)
+
+x.vec<- seq(0,30, l=100)
+y.vec<- x2.mean.fn(theta= sam.theta.mean, time=x.vec)
+plot(x=x.vec, y=y.vec, type="l", ylab="Protein.molecules", xlab='times', ylim=c(0, max(partial.protein.data.out,partial.protein.data$SpeciesProtein)+20), xlim=c(0,40), main=sprintf("Synthetic datasets of protein" ) )
+lines(x= x.vec, y=x2.mean.fn(theta=start.theta, time=x.vec), col="green" )
+
+for(j in 2:data.iter){
+  lines(x=partial.protein.data.out[,1], y=partial.protein.data.out[,j], col="grey" )
+}
+lines(x=partial.protein.data$jump.times, y=partial.protein.data$SpeciesProtein, col="red")
+lines(x=initial.protein.data$jump.times, y=initial.protein.data$SpeciesProtein, col="blue")
+lines(x= modal.all.protein.data.current$jump.times, y= modal.all.protein.data.current$SpeciesProtein, col="orange")
+# LEGEND: red = true, black = sampled
+legend("topright",
+       legend = c(
+         bquote(theta[1] == .(true.para$theta1.true) ~ "(true)"),
+         bquote(theta[2] == .(true.para$theta2.o.scaled) ~ "(true)"),
+         bquote(theta[3] == .(true.para$theta3.true) ~ "(true)"),
+         
+         bquote(theta[1] == .(round(sam.theta.mean[1],2)) ~ "(sam)"),
+         bquote(theta[2] == .(round(sam.theta.mean[2],2)) ~ "(sam)"),
+         bquote(theta[3] == .(round(sam.theta.mean[3],2)) ~ "(sam)"),
+         "last.protein.model.data","(X2.bar)true.para","(X2.bar).sam.para"
+       ),
+       col = c("red", "red", "red",
+               "lightgrey", "lightgrey", "lightgrey","blue","black","green"),
+       lty = 1,
+       bty = "n")
+
+dev.off()
+
+```
+
